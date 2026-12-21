@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      created: ${{ steps.release.outputs.release_created }}
+      tag: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  # In the same workflow on purpose: a release created with GITHUB_TOKEN does not trigger others.
+  build:
+    needs: release-please
+    if: needs.release-please.outputs.created == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.release-please.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-please.outputs.tag }}
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo build --locked --release
+      - name: Write checksum
+        shell: bash
+        working-directory: target/release
+        run: sha256sum --text budge.exe > budge.exe.sha256 && cat budge.exe.sha256
+      - name: Upload to release
+        shell: bash
+        run: gh release upload "$TAG" target/release/budge.exe target/release/budge.exe.sha256 --clobber
