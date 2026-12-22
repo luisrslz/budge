@@ -18,7 +18,7 @@ use windows::core::BOOL;
 const RESPONSE_TIMEOUT_MS: u32 = 100;
 
 /// Desktop, taskbar, Start menu, menus: nothing the user would want to drag.
-const IGNORED_CLASSES: [&str; 9] = [
+const SHELL_CLASSES: [&str; 9] = [
     "Progman",
     "WorkerW",
     "Shell_TrayWnd",
@@ -50,10 +50,7 @@ pub fn draggable_at(p: Point) -> Option<HWND> {
         if hwnd.is_invalid() {
             return None;
         }
-        let mut buffer = [0u16; 64];
-        let len = GetClassNameW(hwnd, &mut buffer) as usize;
-        let class = String::from_utf16_lossy(&buffer[..len]);
-        if IGNORED_CLASSES.contains(&class.as_str()) || is_fullscreen(hwnd) {
+        if belongs_to_shell(hwnd) || is_fullscreen(hwnd) {
             return None;
         }
         let config = config::current();
@@ -63,16 +60,25 @@ pub fn draggable_at(p: Point) -> Option<HWND> {
     }
 }
 
+fn belongs_to_shell(hwnd: HWND) -> bool {
+    let mut buffer = [0u16; 64];
+    let len = unsafe { GetClassNameW(hwnd, &mut buffer) } as usize;
+    let class = String::from_utf16_lossy(&buffer[..len]);
+    SHELL_CLASSES.contains(&class.as_str())
+}
+
 fn style(hwnd: HWND) -> u32 {
     unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 }
 }
 
-/// Fullscreen games and videos: they cover the monitor and have no title bar.
+/// Fullscreen games and videos: they cover the monitor and have no title bar. The desktop looks
+/// the same, but is none.
 pub fn is_fullscreen(hwnd: HWND) -> bool {
     let style = style(hwnd);
     let normal_frame = style & WS_CAPTION.0 == WS_CAPTION.0
         || (is_maximized(hwnd) && style & WS_THICKFRAME.0 != 0);
     !normal_frame
+        && !belongs_to_shell(hwnd)
         && match (rect(hwnd), monitor_info(hwnd)) {
             (Some(window), Some(info)) => window.covers(&info.rcMonitor.into()),
             _ => false,
