@@ -1,6 +1,6 @@
 [package]
 name = "budge"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Move and resize windows from anywhere, and shake the mouse to find the cursor"
 license = "MIT"
