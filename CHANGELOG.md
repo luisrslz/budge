@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/luisrslz/budge/compare/v0.1.2...v0.1.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* keep the enlarged cursor sharp ([#6](https://github.com/luisrslz/budge/issues/6)) ([564357d](https://github.com/luisrslz/budge/commit/564357dcb2e6afa6806acc4a4aaed8957af9a6fe))
+
 ## [0.1.2](https://github.com/luisrslz/budge/compare/v0.1.1...v0.1.2) (2026-12-27)
 
 
