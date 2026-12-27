@@ -138,9 +138,73 @@ impl Image {
     }
 }
 
+/// Picks an image from a cursor file: the smallest one that is at least `height` pixels high, or
+/// else the largest. Returned as Windows expects cursors in resources, with the hotspot in front.
+pub fn cursor_resource(file: &[u8], height: usize) -> Option<Vec<u8>> {
+    const HEADER: usize = 6;
+    const ENTRY: usize = 16;
+    const CURSOR: u16 = 2;
+    let short = |at: usize| Some(u16::from_le_bytes(file.get(at..at + 2)?.try_into().ok()?));
+    let long = |at: usize| Some(u32::from_le_bytes(file.get(at..at + 4)?.try_into().ok()?));
+    if short(0)? != 0 || short(2)? != CURSOR {
+        return None;
+    }
+    let entry = (0..short(4)?.into())
+        .filter_map(|i: usize| {
+            file.get(HEADER + i * ENTRY..)?
+                .get(..ENTRY)
+                .map(|_| HEADER + i * ENTRY)
+        })
+        .min_by_key(|at| {
+            // 0 stands for 256.
+            let available = match file[at + 1] {
+                0 => 256,
+                h => usize::from(h),
+            };
+            (available < height, available.abs_diff(height))
+        })?;
+    let (length, start) = (long(entry + 8)? as usize, long(entry + 12)? as usize);
+    let image = file.get(start..start.checked_add(length)?)?;
+    Some([&file[entry + 4..entry + 8], image].concat())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cursor file whose images consist of a single byte: their height.
+    fn cursor_file(heights: &[u8]) -> Vec<u8> {
+        let mut file = vec![0, 0, 2, 0, heights.len() as u8, 0];
+        for (i, h) in heights.iter().enumerate() {
+            let start = (6 + 16 * heights.len() + i) as u32;
+            file.extend([*h, *h, 0, 0, h / 4, 0, h / 8, 0, 1, 0, 0, 0]);
+            file.extend(start.to_le_bytes());
+        }
+        file.extend(heights);
+        file
+    }
+
+    #[test]
+    fn best_image_of_a_cursor_file() {
+        let file = cursor_file(&[240, 32, 128, 0, 48]);
+        let picked = |height| cursor_resource(&file, height).unwrap();
+        assert_eq!(picked(48), [12, 0, 6, 0, 48]);
+        assert_eq!(picked(100), [32, 0, 16, 0, 128]);
+        assert_eq!(picked(192), [60, 0, 30, 0, 240]);
+        // 256 pixels are stored as 0.
+        assert_eq!(picked(250), [0; 5]);
+        assert_eq!(picked(640), [0; 5]);
+    }
+
+    #[test]
+    fn broken_cursor_files_are_refused() {
+        let file = cursor_file(&[32, 48]);
+        for length in 0..file.len() - 1 {
+            assert_eq!(cursor_resource(&file[..length], 48), None, "{length}");
+        }
+        assert_eq!(cursor_resource(b"RIFF....ACON", 48), None);
+        assert_eq!(cursor_resource(&cursor_file(&[]), 48), None);
+    }
 
     fn white(size: usize) -> Image {
         Image {

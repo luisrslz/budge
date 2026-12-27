@@ -4,7 +4,7 @@
 //! The real cursor is hidden with the Magnification API. Windows ties that to our process: if we
 //! crash or get killed, the cursor comes back on its own. The system cursors are never replaced.
 
-use crate::image::Image;
+use crate::image::{self, Image};
 use crate::system::Key;
 use crate::{config, system, window};
 use std::sync::Arc;
@@ -24,8 +24,6 @@ use windows::core::{HSTRING, Result, w};
 const HOLD_MS: u64 = 250;
 const GROW_SECONDS: f32 = 0.07;
 const SHRINK_SECONDS: f32 = 0.10;
-/// The largest image inside the Windows cursor files.
-const SOURCE_SIZE: i32 = 128;
 /// Up to this factor, the image of the real arrow blends into the large one.
 const BLEND_UNTIL: f32 = 1.6;
 /// Back at normal size, wait this long for the mouse to rest before the real cursor takes over.
@@ -176,7 +174,7 @@ fn enlarge(is_shaking: &dyn Fn() -> bool) -> Result<()> {
             // The first frame, or another monitor.
             other => {
                 background_seen = None;
-                other.insert(Picture::new(arrow, normal)?)
+                other.insert(Picture::new(arrow, normal, factor)?)
             }
         };
         if picture.inverts()
@@ -297,17 +295,28 @@ impl Layer {
     /// From the file the user has chosen in the Windows settings. It contains the arrow in
     /// several sizes; Windows picks the best one.
     fn from_file(size: i32) -> Result<Self> {
-        let path = Key(r"Control Panel\Cursors")
-            .text("Arrow")
-            .ok_or_else(windows::core::Error::empty)?;
-        let path = HSTRING::from(path);
-        unsafe {
-            let handle = LoadImageW(None, &path, IMAGE_CURSOR, size, size, LR_LOADFROMFILE)?;
-            let cursor = HCURSOR(handle.0);
-            let layer = Self::read(cursor);
-            let _ = DestroyCursor(cursor);
-            layer
-        }
+        let path = HSTRING::from(arrow_file()?);
+        let cursor = unsafe { LoadImageW(None, &path, IMAGE_CURSOR, size, size, LR_LOADFROMFILE) }?;
+        Self::take(HCURSOR(cursor.0))
+    }
+
+    /// The image in the file that suits `size` best, in its own size. Windows skips images saved
+    /// as PNG when it loads a file, and would enlarge a small one instead.
+    fn sharp(size: i32) -> Result<Self> {
+        let file = std::fs::read(arrow_file()?)?;
+        let resource =
+            image::cursor_resource(&file, size as usize).ok_or_else(windows::core::Error::empty)?;
+        const VERSION: u32 = 0x0003_0000;
+        let flags = LR_DEFAULTCOLOR;
+        let cursor = unsafe { CreateIconFromResourceEx(&resource, false, VERSION, 0, 0, flags) }?;
+        Self::take(HCURSOR(cursor.0))
+    }
+
+    /// Reads a cursor that belongs to us and is no longer needed afterwards.
+    fn take(cursor: HCURSOR) -> Result<Self> {
+        let layer = Self::read(cursor);
+        let _ = unsafe { DestroyCursor(cursor) };
+        layer
     }
 
     fn read(cursor: HCURSOR) -> Result<Self> {
@@ -330,6 +339,12 @@ impl Layer {
     }
 }
 
+fn arrow_file() -> Result<String> {
+    Key(r"Control Panel\Cursors")
+        .text("Arrow")
+        .ok_or_else(windows::core::Error::empty)
+}
+
 /// The arrow in its real size and in a large one.
 struct Picture {
     /// Height at which Windows draws the real arrow.
@@ -339,8 +354,9 @@ struct Picture {
 }
 
 impl Picture {
-    fn new(arrow: HCURSOR, height: i32) -> Result<Self> {
+    fn new(arrow: HCURSOR, height: i32, factor: f32) -> Result<Self> {
         let load = |size| Layer::from_file(size).or_else(|_| Layer::read(arrow));
+        let enlarged = (height as f32 * factor).min(MAX_SIZE) as i32;
         Ok(Self {
             height,
             // Preferably exactly what Windows shows.
@@ -348,7 +364,7 @@ impl Picture {
                 Ok(layer) if layer.image.height == height as usize => layer,
                 _ => load(height)?,
             },
-            large: load(height.max(SOURCE_SIZE))?,
+            large: Layer::sharp(enlarged).or_else(|_| load(enlarged))?,
         })
     }
 
