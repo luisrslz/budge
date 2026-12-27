@@ -233,7 +233,28 @@ impl Drop for HiddenCursor {
     fn drop(&mut self) {
         unsafe {
             let _ = MagShowSystemCursor(true);
+            refresh_cursor();
             let _ = MagUninitialize();
+        }
+    }
+}
+
+/// On some computers a cursor that was hidden stays invisible until it moves. Moves it by one
+/// pixel and back, too fast to be seen. Setting it to where it already is would do nothing.
+fn refresh_cursor() {
+    let position = || {
+        let mut at = POINT::default();
+        unsafe { GetCursorPos(&mut at) }.ok().map(|()| at)
+    };
+    let Some(at) = position() else {
+        return;
+    };
+    // At the edge of the screen it can only move in one direction.
+    for x in [at.x + 1, at.x - 1] {
+        let _ = unsafe { SetCursorPos(x, at.y) };
+        if position() != Some(at) {
+            let _ = unsafe { SetCursorPos(at.x, at.y) };
+            break;
         }
     }
 }
