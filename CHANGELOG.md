@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.2](https://github.com/luisrslz/budge/compare/v0.1.1...v0.1.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* hand over smoothly to the real cursor ([d0b252b](https://github.com/luisrslz/budge/commit/d0b252bd1e06e0ed338e3283d5a15595409fb477))
+* show the cursor again even if the mouse rests ([a2c1d16](https://github.com/luisrslz/budge/commit/a2c1d1644facd8eed15d011466679630c2743a5b))
+* shrink the cursor to its real size at any scaling ([32d7ce9](https://github.com/luisrslz/budge/commit/32d7ce96e27f0542055bfc82ff3ea4fb4452413f))
+
 ## [0.1.1](https://github.com/luisrslz/budge/compare/v0.1.0...v0.1.1) (2026-12-22)
 
 
