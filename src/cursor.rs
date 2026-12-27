@@ -15,7 +15,7 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, W
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Magnification::{MagInitialize, MagShowSystemCursor, MagUninitialize};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Result, w};
@@ -200,7 +200,8 @@ fn enlarge(is_shaking: &dyn Fn() -> bool) -> Result<()> {
     // Dropping `hidden` before `overlay` brings the real cursor back first.
 }
 
-/// Height in pixels at which Windows draws the arrow at this position.
+/// Height in pixels at which Windows draws the arrow at this position. Cursors do not follow the
+/// screen scaling exactly but grow in steps: at 125 % they are still as large as at 100 %.
 fn normal_size(p: POINT) -> i32 {
     let pointer_size = Key(r"Control Panel\Cursors")
         .number("CursorBaseSize")
@@ -211,7 +212,8 @@ fn normal_size(p: POINT) -> i32 {
         let monitor = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
         let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut unused);
     }
-    ((pointer_size * dpi / 96) as i32).min(MAX_SIZE as i32)
+    let height = |dpi| unsafe { GetSystemMetricsForDpi(SM_CYCURSOR, dpi) }.max(1);
+    (pointer_size as i32 * height(dpi) / height(96)).min(MAX_SIZE as i32)
 }
 
 struct HiddenCursor;
