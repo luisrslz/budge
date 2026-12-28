@@ -76,35 +76,11 @@ impl Image {
         }
     }
 
-    fn get(&self, x: i32, y: i32) -> [f32; 4] {
-        if x < 0 || y < 0 || x as usize >= self.width || y as usize >= self.height {
-            return [0.0; 4];
-        }
-        self.pixels[y as usize * self.width + x as usize].map(f32::from)
-    }
-
-    fn bilinear(&self, x: f32, y: f32) -> [f32; 4] {
-        let (x, y) = (x - 0.5, y - 0.5);
-        let (x0, y0) = (x.floor(), y.floor());
-        let (fx, fy) = (x - x0, y - y0);
-        let (x0, y0) = (x0 as i32, y0 as i32);
-        let corners = [
-            (self.get(x0, y0), (1.0 - fx) * (1.0 - fy)),
-            (self.get(x0 + 1, y0), fx * (1.0 - fy)),
-            (self.get(x0, y0 + 1), (1.0 - fx) * fy),
-            (self.get(x0 + 1, y0 + 1), fx * fy),
-        ];
-        let mut sum = [0.0; 4];
-        for (pixel, weight) in corners {
-            for (s, c) in sum.iter_mut().zip(pixel) {
-                *s += c * weight;
-            }
-        }
-        sum
-    }
-
     /// Adds the image `scale` times as large to `target`, shifted by a fraction of a pixel so
     /// that slow movement and growth stay smooth. Rows are `stride` pixels apart.
+    ///
+    /// Runs for every frame, so rows and columns are scaled one after the other: that takes a
+    /// few steps per pixel, no matter how many source pixels it covers.
     pub fn draw(
         &self,
         target: &mut [[u8; 4]],
@@ -114,28 +90,68 @@ impl Image {
         offset: (f32, f32),
         opacity: f32,
     ) {
-        // When shrinking, one target pixel covers several source pixels: average them.
-        let n = (1.0 / scale).ceil().clamp(1.0, 8.0) as usize;
-        let step = 1.0 / n as f32;
-        for y in 0..size.1 {
-            for x in 0..size.0 {
-                let mut sum = [0.0f32; 4];
-                for sy in 0..n {
-                    for sx in 0..n {
-                        let u = (x as f32 + (sx as f32 + 0.5) * step - offset.0) / scale;
-                        let v = (y as f32 + (sy as f32 + 0.5) * step - offset.1) / scale;
-                        for (s, c) in sum.iter_mut().zip(self.bilinear(u, v)) {
-                            *s += c;
-                        }
-                    }
+        let columns = shares(size.0, self.width, scale, offset.0);
+        let rows = shares(size.1, self.height, scale, offset.1);
+        let mut line = vec![[0.0f32; 4]; self.width];
+        let mut scaled = vec![[0.0f32; 4]; size.0];
+        for shares in rows.chunk_by(|a, b| a.target == b.target) {
+            line.fill([0.0; 4]);
+            for share in shares {
+                let source = &self.pixels[share.source * self.width..][..self.width];
+                for (sum, pixel) in line.iter_mut().zip(source) {
+                    add(sum, pixel.map(f32::from), share.weight * opacity);
                 }
-                let count = (n * n) as f32;
-                for (t, s) in target[y * stride + x].iter_mut().zip(sum) {
-                    *t = t.saturating_add((s / count * opacity + 0.5) as u8);
+            }
+            scaled.fill([0.0; 4]);
+            for share in &columns {
+                add(&mut scaled[share.target], line[share.source], share.weight);
+            }
+            let target = &mut target[shares[0].target * stride..][..size.0];
+            for (pixel, sum) in target.iter_mut().zip(&scaled) {
+                for (t, s) in pixel.iter_mut().zip(sum) {
+                    *t = t.saturating_add((s + 0.5) as u8);
                 }
             }
         }
     }
+}
+
+fn add(sum: &mut [f32; 4], pixel: [f32; 4], weight: f32) {
+    for (s, c) in sum.iter_mut().zip(pixel) {
+        *s += c * weight;
+    }
+}
+
+/// How much one source pixel adds to a target pixel in the same row or column.
+struct Share {
+    target: usize,
+    source: usize,
+    weight: f32,
+}
+
+/// Bilinear scaling in one direction, sorted by target. Outside of the source is nothing.
+fn shares(targets: usize, sources: usize, scale: f32, offset: f32) -> Vec<Share> {
+    // When shrinking, one target pixel covers several source pixels: average them.
+    let n = (1.0 / scale).ceil().clamp(1.0, 8.0) as usize;
+    let step = 1.0 / n as f32;
+    let mut shares = Vec::with_capacity(targets * n * 2);
+    for target in 0..targets {
+        for i in 0..n {
+            let at = (target as f32 + (i as f32 + 0.5) * step - offset) / scale - 0.5;
+            let first = at.floor();
+            let second = at - first;
+            for (source, weight) in [(first, 1.0 - second), (first + 1.0, second)] {
+                if source >= 0.0 && source < sources as f32 && weight > 0.0 {
+                    shares.push(Share {
+                        target,
+                        source: source as usize,
+                        weight: weight * step,
+                    });
+                }
+            }
+        }
+    }
+    shares
 }
 
 /// Picks an image from a cursor file: the smallest one that is at least `height` pixels high, or
