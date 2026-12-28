@@ -28,6 +28,8 @@ const SHRINK_SECONDS: f32 = 0.10;
 const BLEND_UNTIL: f32 = 1.6;
 /// Back at normal size, wait this long for the mouse to rest before the real cursor takes over.
 const REST_SECONDS: f32 = 0.3;
+/// This close to the full size, growing is over and the image stays the same.
+const SETTLED: f32 = 0.02;
 /// How often to look at the background of a cursor that inverts it.
 const BACKGROUND_SECONDS: f32 = 0.1;
 const MAX_SIZE: f32 = 640.0;
@@ -140,6 +142,9 @@ fn enlarge(is_shaking: &dyn Fn() -> bool) -> Result<()> {
             (0.97, SHRINK_SECONDS)
         };
         size = (size + (target - size) * (1.0 - (-seconds / time).exp())).max(1.0);
+        if (target - size).abs() < SETTLED {
+            size = target.max(1.0);
+        }
 
         let Some(info) = cursor_info() else {
             return Ok(());
@@ -174,6 +179,7 @@ fn enlarge(is_shaking: &dyn Fn() -> bool) -> Result<()> {
             // The first frame, or another monitor.
             other => {
                 background_seen = None;
+                overlay.drawn = None;
                 other.insert(Picture::new(arrow, normal, factor)?)
             }
         };
@@ -183,6 +189,7 @@ fn enlarge(is_shaking: &dyn Fn() -> bool) -> Result<()> {
             background_seen = Some(Instant::now());
             if let Some(color) = background(at, (normal as f32 * size) as i32) {
                 picture.paint_inverted(color.map(|c| 255 - c));
+                overlay.drawn = None;
             }
         }
         overlay.show(picture, size.min(MAX_SIZE / normal as f32), at)?;
@@ -481,6 +488,8 @@ struct Overlay {
     bitmap: HBITMAP,
     previous: HGDIOBJ,
     pixels: *mut [u8; 4],
+    /// Size of the cursor in the window, and where the window is relative to the mouse.
+    drawn: Option<(f32, POINT)>,
 }
 
 const CANVAS: usize = MAX_SIZE as usize + 2;
@@ -508,6 +517,7 @@ impl Overlay {
                 bitmap,
                 previous,
                 pixels: pixels.cast(),
+                drawn: None,
             };
             overlay.hwnd = CreateWindowExW(
                 WS_EX_LAYERED
@@ -537,6 +547,13 @@ impl Overlay {
 
     /// Draws the cursor `size` times as large with its hotspot exactly at `at`.
     fn show(&mut self, picture: &Picture, size: f32, at: POINT) -> Result<()> {
+        if let Some((drawn, corner)) = self.drawn
+            && drawn == size
+        {
+            let (x, y) = (at.x + corner.x, at.y + corner.y);
+            let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW;
+            return unsafe { SetWindowPos(self.hwnd, None, x, y, 0, 0, flags) };
+        }
         let height = picture.height as f32 * size;
         let large = ((size - 1.0) / (BLEND_UNTIL - 1.0)).clamp(0.0, 1.0);
         let layers = [(&picture.small, 1.0 - large), (&picture.large, large)]
@@ -544,8 +561,8 @@ impl Overlay {
             .filter(|(_, opacity)| *opacity > 0.0)
             .map(|(layer, opacity)| {
                 let scale = height / layer.image.height as f32;
-                let left = at.x as f32 - layer.hotspot.0 * scale;
-                let top = at.y as f32 - layer.hotspot.1 * scale;
+                let left = -layer.hotspot.0 * scale;
+                let top = -layer.hotspot.1 * scale;
                 (&layer.image, opacity, scale, left, top)
             });
         let (mut left, mut top) = (f32::MAX, f32::MAX);
@@ -558,6 +575,10 @@ impl Overlay {
         }
         let extent = |length: f32| (length as usize).min(CANVAS);
         let (width, height) = (extent(right - left), extent(bottom - top));
+        let corner = POINT {
+            x: left as i32,
+            y: top as i32,
+        };
         let window_size = SIZE {
             cx: width as i32,
             cy: height as i32,
@@ -583,8 +604,8 @@ impl Overlay {
                 self.hwnd,
                 None,
                 Some(&POINT {
-                    x: left as i32,
-                    y: top as i32,
+                    x: at.x + corner.x,
+                    y: at.y + corner.y,
                 }),
                 Some(&window_size),
                 Some(self.dc),
@@ -595,6 +616,7 @@ impl Overlay {
             )?;
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
         }
+        self.drawn = Some((size, corner));
         Ok(())
     }
 }
